@@ -1,0 +1,32 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Carousel</AssemblyName>
+    <RootNamespace>Carousel</RootNamespace>
+    <Version>1.7.0</Version>
+    <OutputPath>../../Assemblies/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugType>embedded</DebugType>
+    <NuGetAudit>false</NuGetAudit>
+    <RimWorldDir Condition="'$(RimWorldDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\RimWorld</RimWorldDir>
+    <HarmonyDll Condition="'$(HarmonyDll)' == ''">C:\Me\Games\Rimworld\Harmony\1.7\0Harmony.dll</HarmonyDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp" HintPath="$(RimWorldDir)/Assembly-CSharp.dll" Private="false" />
+    <Reference Include="UnityStubs" HintPath="$(RimWorldDir)/UnityStubs.dll" Private="false" />
+    <Reference Include="Waylith" HintPath="$(RimWorldDir)/Waylith.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(HarmonyDll)" Private="false" />
+  </ItemGroup>
+  <Target Name="ValidateGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <RequiredGameReference Include="$(RimWorldDir)/Assembly-CSharp.dll;$(RimWorldDir)/UnityStubs.dll;$(RimWorldDir)/Waylith.dll;$(HarmonyDll)" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(RequiredGameReference.Identity)')" Text="Missing %(RequiredGameReference.Identity). Set RimWorldDir to the RimWorld 1.7 installation and HarmonyDll to the Harmony 3 assembly." />
+    <GetAssemblyIdentity AssemblyFiles="$(HarmonyDll)">
+      <Output TaskParameter="Assemblies" ItemName="HarmonyIdentity" />
+    </GetAssemblyIdentity>
+    <Error Condition="!$([System.String]::Copy('%(HarmonyIdentity.Version)').StartsWith('3.'))" Text="Carousel 1.7 requires Harmony 3. Found %(HarmonyIdentity.Version) at $(HarmonyDll)." />
+  </Target>
+</Project>
+

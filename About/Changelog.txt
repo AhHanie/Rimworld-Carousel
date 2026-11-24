@@ -1,0 +1,10 @@
+# Changelog for Carousel
+
+1.7.0 - Ported Carousel to RimWorld 1.7. Fixed rotated map bounds, pawn shadow offsets, sleep and status effects, and regular and polluted water ripples.
+
+1.5.2 - Last update, added end-of-life message
+
+
+1.5.1 - Updated for 1.5, added translation-strings
+Used DeepL to update translations for ChineseSimplified, French, German
+

@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Release" />
+  </Configurations>
+  <Project Path="Carousel/Carousel.csproj" />
+  <Properties Name="MonoDevelopProperties">
+    <Property Name="version" Value="0.4.8" />
+  </Properties>
+</Solution>

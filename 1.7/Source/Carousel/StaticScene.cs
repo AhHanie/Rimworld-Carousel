@@ -10,6 +10,9 @@ using Verse;
 
 namespace Carousel;
 
+internal delegate void PlanePrinter(MapDrawLayer layer, Vector3 center, Vector2 size, Material material,
+    float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload);
+
 internal static class StaticScene
 {
     internal readonly record struct Materials(Material North, Material East, Material South, Material West, bool Corner = false)
@@ -127,6 +130,7 @@ internal static class StaticScene
     private static readonly Vector2[] UVs = [new(0, 0), new(0, 1), new(1, 1), new(1, 0)];
     private static readonly Vector2[] FlippedUVs = [new(1, 0), new(1, 1), new(0, 1), new(0, 0)];
     private static readonly Color32 White = new(255, 255, 255, 255);
+    private static readonly PlanePrinter VanillaPlane = Printer_Plane.PrintPlane;
     private static readonly AccessTools.FieldRef<MapDrawLayer, Map> LayerMap =
         AccessTools.FieldRefAccess<MapDrawLayer, Map>("map");
 
@@ -195,7 +199,8 @@ internal static class StaticScene
     }
 
     internal static void PrintLinked(Graphic_Linked graphic, Thing thing, MapDrawLayer layer, Vector3 center,
-        Vector2 size, Material material, float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload)
+        Vector2 size, Material material, float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload,
+        PlanePrinter printer = null)
     {
         var links = 0;
         for (var i = 0; i < 4; i++)
@@ -212,39 +217,41 @@ internal static class StaticScene
 
         if (root == null || At(0) != material)
         {
-            Printer_Plane.PrintPlane(layer, center, size, material, angle, flip, uvs, colors, bias, payload);
+            (printer ?? VanillaPlane)(layer, center, size, material, angle, flip, uvs, colors, bias, payload);
             return;
         }
 
         var span = new Span(0, Geometry.Linked, center, default, 0f, null);
         PrintPlane(layer, center, size, material, angle, flip, uvs, colors, bias, payload, span,
-            new Materials(material, At(1), At(2), At(3)));
+            new Materials(material, At(1), At(2), At(3)), printer);
     }
 
     internal static void PrintBillboard(MapDrawLayer layer, Vector3 center, Vector2 size, Material material,
-        float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload, Vector3 anchor)
+        float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload, Vector3 anchor,
+        PlanePrinter printer = null)
     {
         var span = new Span(0, Geometry.Billboard, anchor, default, 0f, null);
         PrintPlane(layer, center, size, material, angle, flip, uvs, colors, bias, payload, span,
-            new Materials(material, material, material, material));
+            new Materials(material, material, material, material), printer);
     }
 
     internal static void PrintCorner(MapDrawLayer layer, Vector3 center, Vector2 size, Material material,
-        float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload)
+        float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload, PlanePrinter printer = null)
     {
         var span = new Span(0, Geometry.Shadow, center, default, 0f, null);
         PrintPlane(layer, center, size, material, angle, flip, uvs, colors, bias, payload, span,
-            new Materials(material, material, material, material, Corner: true));
+            new Materials(material, material, material, material, Corner: true), printer);
     }
 
     private static void PrintPlane(MapDrawLayer layer, Vector3 center, Vector2 size, Material material,
-        float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload, Span span, Materials materials)
+        float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload, Span span, Materials materials,
+        PlanePrinter printer = null)
     {
         var previous = capture;
         capture = new Capture(layer, materials);
         try
         {
-            Printer_Plane.PrintPlane(layer, center, size, material, angle, flip, uvs, colors, bias, payload);
+            (printer ?? VanillaPlane)(layer, center, size, material, angle, flip, uvs, colors, bias, payload);
             Commit(span, 4);
         }
         finally

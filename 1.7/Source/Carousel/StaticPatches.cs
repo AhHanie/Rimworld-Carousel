@@ -1,5 +1,9 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
+using System.Reflection.Emit;
+using System.Threading;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -71,42 +75,138 @@ internal static class GraphicPrintPatch
     }
 }
 
-[HarmonyPatch(typeof(Graphic_Linked), nameof(Graphic_Linked.Print), typeof(SectionLayer), typeof(Thing), typeof(float))]
+[HarmonyPatch]
+[HarmonyAfter("Helixien.ReGrowthCore")]
 internal static class LinkedGraphicPrintPatch
 {
-    [HarmonyInfix(typeof(Printer_Plane), nameof(Printer_Plane.PrintPlane))]
-    private static bool Prefix(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
+    private static readonly Type[] PlaneParameters =
+    [
+        typeof(MapDrawLayer), typeof(Vector3), typeof(Vector2), typeof(Material), typeof(float), typeof(bool),
+        typeof(Vector2[]), typeof(Color32[]), typeof(float), typeof(float)
+    ];
+    private static readonly MethodInfo VanillaPlane =
+        AccessTools.DeclaredMethod(typeof(Printer_Plane), nameof(Printer_Plane.PrintPlane), PlaneParameters);
+    private static readonly FieldInfo ReGrowthPrinterField =
+        AccessTools.DeclaredField(typeof(LinkedGraphicPrintPatch), nameof(reGrowthPrinter));
+    private static PlanePrinter reGrowthPrinter;
+
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        Type[] parameters = [typeof(SectionLayer), typeof(Thing), typeof(float)];
+        yield return AccessTools.DeclaredMethod(typeof(Graphic_Linked), nameof(Graphic_Linked.Print), parameters);
+        yield return AccessTools.DeclaredMethod(typeof(Graphic_LinkedCornerFiller), nameof(Graphic_Linked.Print), parameters);
+        yield return AccessTools.DeclaredMethod(typeof(Graphic_LinkedCornerOverlay), nameof(Graphic_Linked.Print), parameters);
+    }
+
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
+    {
+        var linked = original.DeclaringType == typeof(Graphic_Linked);
+        var helperName = linked ? nameof(PrintLinked) :
+            original.DeclaringType == typeof(Graphic_LinkedCornerFiller) ? nameof(PrintCorner) : nameof(PrintOverlay);
+        var helper = AccessTools.DeclaredMethod(typeof(LinkedGraphicPrintPatch), helperName);
+        var prefixed = false;
+        foreach (var instruction in instructions)
+        {
+            if (!prefixed && instruction.opcode == OpCodes.Call && instruction.operand is MethodInfo method &&
+                TryLoadPrinter(method, out var loadPrinter))
+            {
+                var replacement = new CodeInstruction(OpCodes.Call, helper);
+                var first = linked ? new CodeInstruction(OpCodes.Ldarg_0) : loadPrinter;
+                first.labels.AddRange(instruction.labels);
+                foreach (var block in instruction.blocks)
+                {
+                    var boundary = block.blockType == ExceptionBlockType.EndExceptionBlock ? replacement : first;
+                    boundary.blocks.Add(block);
+                }
+
+                if (linked)
+                {
+                    yield return first;
+                    yield return new CodeInstruction(OpCodes.Ldarg_2);
+                }
+
+                yield return loadPrinter;
+                yield return replacement;
+            }
+            else
+            {
+                yield return instruction;
+            }
+
+            prefixed = instruction.opcode.OpCodeType == OpCodeType.Prefix;
+        }
+    }
+
+    private static bool TryLoadPrinter(MethodInfo method, out CodeInstruction loadPrinter)
+    {
+        if (method == VanillaPlane)
+        {
+            loadPrinter = new CodeInstruction(OpCodes.Ldnull);
+            return true;
+        }
+
+        loadPrinter = null;
+        if (method.Name != "PrintPlaneInterceptor" || !method.IsStatic || method.IsGenericMethod ||
+            (method.CallingConvention & CallingConventions.VarArgs) != 0 ||
+            method.DeclaringType?.FullName != "ReGrowthCore.Printer_Plane_PrintPlane_Patch" ||
+            method.DeclaringType.Assembly.GetName().Name != "ReGrowthCore")
+        {
+            return false;
+        }
+
+        var printer = Volatile.Read(ref reGrowthPrinter);
+        if (printer == null)
+        {
+            try
+            {
+                var parameters = method.GetParameters();
+                if (method.ReturnType != typeof(void) || parameters.Length != PlaneParameters.Length)
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < parameters.Length; i++)
+                {
+                    if (parameters[i].ParameterType != PlaneParameters[i])
+                    {
+                        return false;
+                    }
+                }
+
+                var candidate = method.CreateDelegate<PlanePrinter>();
+                printer = Interlocked.CompareExchange(ref reGrowthPrinter, candidate, null) ?? candidate;
+            }
+            catch (Exception error) when (error is ArgumentException or MemberAccessException or NotSupportedException
+                or TypeLoadException or FileNotFoundException or FileLoadException or BadImageFormatException)
+            {
+                return false;
+            }
+        }
+
+        // Existing patched methods may still read this field after a Harmony rebuild.
+        if (printer.Method != method)
+        {
+            return false;
+        }
+
+        loadPrinter = new CodeInstruction(OpCodes.Ldsfld, ReGrowthPrinterField);
+        return true;
+    }
+
+    private static void PrintLinked(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
         Vector2[] uvs, Color32[] colors, float topVerticesAltitudeBias, float uvzPayload,
-        [HarmonyOuter] Graphic_Linked __instance, [HarmonyOuter] Thing thing)
-    {
-        StaticScene.PrintLinked(__instance, thing, layer, center, size, mat, rot, flipUv, uvs, colors,
-            topVerticesAltitudeBias, uvzPayload);
-        return false;
-    }
-}
+        Graphic_Linked graphic, Thing thing, PlanePrinter printer) =>
+        StaticScene.PrintLinked(graphic, thing, layer, center, size, mat, rot, flipUv, uvs, colors,
+            topVerticesAltitudeBias, uvzPayload, printer);
 
-[HarmonyPatch(typeof(Graphic_LinkedCornerFiller), nameof(Graphic_LinkedCornerFiller.Print))]
-internal static class LinkedCornerPrintPatch
-{
-    [HarmonyInfix(typeof(Printer_Plane), nameof(Printer_Plane.PrintPlane))]
-    private static bool Prefix(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
-        Vector2[] uvs, Color32[] colors, float topVerticesAltitudeBias, float uvzPayload)
-    {
-        StaticScene.PrintCorner(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload);
-        return false;
-    }
-}
+    private static void PrintCorner(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
+        Vector2[] uvs, Color32[] colors, float topVerticesAltitudeBias, float uvzPayload, PlanePrinter printer) =>
+        StaticScene.PrintCorner(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload, printer);
 
-[HarmonyPatch(typeof(Graphic_LinkedCornerOverlay), nameof(Graphic_LinkedCornerOverlay.Print))]
-internal static class LinkedCornerOverlayPrintPatch
-{
-    [HarmonyInfix(typeof(Printer_Plane), nameof(Printer_Plane.PrintPlane))]
-    private static bool Prefix(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
-        Vector2[] uvs, Color32[] colors, float topVerticesAltitudeBias, float uvzPayload)
-    {
-        StaticScene.PrintBillboard(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload, center);
-        return false;
-    }
+    private static void PrintOverlay(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
+        Vector2[] uvs, Color32[] colors, float topVerticesAltitudeBias, float uvzPayload, PlanePrinter printer) =>
+        StaticScene.PrintBillboard(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload,
+            center, printer);
 }
 
 [HarmonyPatch(typeof(MinifiedThing), nameof(MinifiedThing.Print), typeof(SectionLayer))]

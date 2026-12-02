@@ -13,6 +13,9 @@ namespace Carousel;
 internal delegate void PlanePrinter(MapDrawLayer layer, Vector3 center, Vector2 size, Material material,
     float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload);
 
+internal delegate void PlantPlanePrinter(MapDrawLayer layer, Vector3 center, Vector2 size, Material material,
+    float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload, Plant plant);
+
 internal static class StaticScene
 {
     internal readonly record struct Materials(Material North, Material East, Material South, Material West, bool Corner = false)
@@ -233,6 +236,24 @@ internal static class StaticScene
         var span = new Span(0, Geometry.Billboard, anchor, default, 0f, null);
         PrintPlane(layer, center, size, material, angle, flip, uvs, colors, bias, payload, span,
             new Materials(material, material, material, material), printer);
+    }
+
+    internal static void PrintBillboard(MapDrawLayer layer, Vector3 center, Vector2 size, Material material,
+        float angle, bool flip, Vector2[] uvs, Color32[] colors, float bias, float payload, Plant plant,
+        PlantPlanePrinter printer)
+    {
+        var span = new Span(0, Geometry.Billboard, plant.TrueCenter(), default, 0f, null);
+        var previous = capture;
+        capture = new Capture(layer, new Materials(material, material, material, material));
+        try
+        {
+            printer(layer, center, size, material, angle, flip, uvs, colors, bias, payload, plant);
+            Commit(span, 4);
+        }
+        finally
+        {
+            capture = previous;
+        }
     }
 
     internal static void PrintCorner(MapDrawLayer layer, Vector3 center, Vector2 size, Material material,

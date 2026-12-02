@@ -223,24 +223,160 @@ internal static class MinifiedThingPrintPatch
 }
 
 [HarmonyPatch(typeof(Plant), nameof(Plant.Print), typeof(SectionLayer))]
+[HarmonyAfter("gravtide.mod")]
 internal static class PlantPrintPatch
 {
-    [HarmonyPrefix]
-    [HarmonyInfix(typeof(Printer_Plane), nameof(Printer_Plane.PrintPlane))]
-    private static bool Plane(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
-        Vector2[] uvs, Color32[] colors, float topVerticesAltitudeBias, float uvzPayload, [HarmonyOuter] Plant __instance)
+    private static readonly Type[] PlaneParameters =
+    [
+        typeof(MapDrawLayer), typeof(Vector3), typeof(Vector2), typeof(Material), typeof(float), typeof(bool),
+        typeof(Vector2[]), typeof(Color32[]), typeof(float), typeof(float)
+    ];
+    private static readonly MethodInfo VanillaPlane =
+        AccessTools.DeclaredMethod(typeof(Printer_Plane), nameof(Printer_Plane.PrintPlane), PlaneParameters);
+    private static readonly MethodInfo VanillaShadow = AccessTools.DeclaredMethod(typeof(Printer_Shadow),
+        nameof(Printer_Shadow.PrintShadow), [typeof(SectionLayer), typeof(Vector3), typeof(Vector3), typeof(Rot4)]);
+    private static readonly MethodInfo PlaneWrapper = AccessTools.DeclaredMethod(typeof(PlantPrintPatch), nameof(PrintPlane));
+    private static readonly MethodInfo ShadowWrapper = AccessTools.DeclaredMethod(typeof(PlantPrintPatch), nameof(PrintShadow));
+    private static readonly MethodInfo GravTideWrapper =
+        AccessTools.DeclaredMethod(typeof(PlantPrintPatch), nameof(PrintGravTidePlane));
+    private static GravTideBinding gravTide;
+
+    private sealed record GravTideBinding(PlantPlanePrinter Print, Func<Thing, bool> Tracks, Func<Def, bool> HasDrawing)
     {
-        StaticScene.PrintBillboard(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload,
-            __instance.TrueCenter());
-        return false;
+        internal bool Manages(Plant plant) => Tracks(plant) || HasDrawing(plant.def);
     }
 
-    [HarmonyPrefix]
-    [HarmonyInfix(typeof(Printer_Shadow), nameof(Printer_Shadow.PrintShadow), typeof(SectionLayer), typeof(Vector3), typeof(Vector3), typeof(Rot4))]
-    private static bool Shadow(SectionLayer layer, Vector3 center, Vector3 volume, Rot4 rotation, [HarmonyOuter] Plant __instance)
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
     {
-        StaticScene.PrintShadow(layer, center, volume, rotation, __instance.TrueCenter());
-        return false;
+        var prefixed = false;
+        foreach (var instruction in instructions)
+        {
+            if (!prefixed && instruction.opcode == OpCodes.Call && instruction.operand is MethodInfo method &&
+                instruction.blocks.TrueForAll(block => Enum.IsDefined(block.blockType)))
+            {
+                var wrapper = method == VanillaPlane ? PlaneWrapper : method == VanillaShadow ? ShadowWrapper : null;
+                if (wrapper != null)
+                {
+                    var loadPlant = new CodeInstruction(OpCodes.Ldarg_0);
+                    loadPlant.labels.AddRange(instruction.labels);
+                    var replacement = new CodeInstruction(OpCodes.Call, wrapper);
+                    foreach (var block in instruction.blocks)
+                    {
+                        var boundary = block.blockType == ExceptionBlockType.EndExceptionBlock ? replacement : loadPlant;
+                        boundary.blocks.Add(block);
+                    }
+
+                    yield return loadPlant;
+                    yield return replacement;
+                    continue;
+                }
+
+                if (TryBindGravTide(method))
+                {
+                    yield return new CodeInstruction(instruction) { operand = GravTideWrapper };
+                    continue;
+                }
+            }
+
+            yield return instruction;
+            prefixed = instruction.opcode.OpCodeType == OpCodeType.Prefix;
+        }
+    }
+
+    private static bool TryBindGravTide(MethodInfo method)
+    {
+        if (method.Name != nameof(PrintPlane) || !method.IsStatic || method.IsGenericMethod ||
+            (method.CallingConvention & CallingConventions.VarArgs) != 0 ||
+            method.DeclaringType?.FullName != "GravTide.SeabedPlantDrawing" ||
+            method.DeclaringType.Assembly.GetName().Name != "GravTide")
+        {
+            return false;
+        }
+
+        // Older wrappers can still call the published delegate during a Harmony rebuild.
+        var binding = Volatile.Read(ref gravTide);
+        if (binding != null)
+        {
+            return binding.Print.Method == method;
+        }
+
+        try
+        {
+            var parameters = method.GetParameters();
+            if (method.ReturnType != typeof(void) || parameters.Length != PlaneParameters.Length + 1 ||
+                parameters[^1].ParameterType != typeof(Plant))
+            {
+                return false;
+            }
+
+            for (var i = 0; i < PlaneParameters.Length; i++)
+            {
+                if (parameters[i].ParameterType != PlaneParameters[i])
+                {
+                    return false;
+                }
+            }
+
+            var assembly = method.DeclaringType.Assembly;
+            var selection = assembly.GetType("GravTide.MapComponent_PlantSelection", throwOnError: true);
+            var extension = assembly.GetType("GravTide.SeabedPlantDrawingExtension", throwOnError: true);
+            var tracks = selection.GetMethod("Tracks", 0, BindingFlags.Static | BindingFlags.Public |
+                BindingFlags.NonPublic | BindingFlags.DeclaredOnly | BindingFlags.ExactBinding, null, [typeof(Thing)], null);
+            if (tracks == null)
+            {
+                return false;
+            }
+
+            var hasDrawing = AccessTools.DeclaredMethod(typeof(Def), nameof(Def.HasModExtension))
+                .MakeGenericMethod(extension).CreateDelegate<Func<Def, bool>>();
+            var candidate = new GravTideBinding(method.CreateDelegate<PlantPlanePrinter>(),
+                tracks.CreateDelegate<Func<Thing, bool>>(), hasDrawing);
+            binding = Interlocked.CompareExchange(ref gravTide, candidate, null) ?? candidate;
+            return binding.Print.Method == method;
+        }
+        catch (Exception error) when (error is ArgumentException or AmbiguousMatchException or MemberAccessException
+            or NotSupportedException or TypeLoadException or FileNotFoundException or FileLoadException or BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
+    private static void PrintPlane(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
+        Vector2[] uvs, Color32[] colors, float topVerticesAltitudeBias, float uvzPayload, Plant plant)
+    {
+        if (Volatile.Read(ref gravTide)?.Manages(plant) == true)
+        {
+            Printer_Plane.PrintPlane(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload);
+            return;
+        }
+
+        StaticScene.PrintBillboard(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload,
+            plant.TrueCenter());
+    }
+
+    private static void PrintGravTidePlane(MapDrawLayer layer, Vector3 center, Vector2 size, Material mat, float rot, bool flipUv,
+        Vector2[] uvs, Color32[] colors, float topVerticesAltitudeBias, float uvzPayload, Plant plant)
+    {
+        var binding = Volatile.Read(ref gravTide);
+        if (layer == null || binding.Manages(plant))
+        {
+            binding.Print(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload, plant);
+            return;
+        }
+
+        StaticScene.PrintBillboard(layer, center, size, mat, rot, flipUv, uvs, colors, topVerticesAltitudeBias, uvzPayload,
+            plant, binding.Print);
+    }
+
+    private static void PrintShadow(SectionLayer layer, Vector3 center, Vector3 volume, Rot4 rotation, Plant plant)
+    {
+        if (Volatile.Read(ref gravTide)?.Manages(plant) == true)
+        {
+            Printer_Shadow.PrintShadow(layer, center, volume, rotation);
+            return;
+        }
+
+        StaticScene.PrintShadow(layer, center, volume, rotation, plant.TrueCenter());
     }
 }
 

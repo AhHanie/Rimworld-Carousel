@@ -22,5 +22,5 @@
     <li>brrainz.harmony</li>
   </loadAfter>
   <description>Adds camera rotation. Default rotation key (changeable in the options): Numpad Enter</description>
-  <modVersion IgnoreIfNoMatchingField="True">1.7.1</modVersion>
+  <modVersion IgnoreIfNoMatchingField="True">1.7.2</modVersion>
 </ModMetaData>
